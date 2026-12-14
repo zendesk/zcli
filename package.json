@@ -66,6 +66,7 @@
   },
   "types": "lib/index.d.ts",
   "resolutions": {
-    "@types/glob": "^8.1.0"
+    "@types/glob": "^8.1.0",
+    "@npmcli/package-json": "7.0.5"
   }
 }
