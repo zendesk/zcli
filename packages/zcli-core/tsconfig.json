@@ -6,7 +6,13 @@
     "outDir": "dist",
     "rootDir": "src",
     "strict": true,
-    "target": "es2017"
+    "target": "es2017",
+    // Auto-include only @types/node. Unrelated @types/* packages hoisted to the
+    // monorepo root (e.g. @types/archiver, @types/rimraf) reference legacy glob
+    // type shapes that do not compile against glob 13. This package does not use
+    // them, so leaving them out keeps declaration checks strict without
+    // skipLibCheck.
+    "types": ["node"]
   },
   "include": [
     "src/**/*"
