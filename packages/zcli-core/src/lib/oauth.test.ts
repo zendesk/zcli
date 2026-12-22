@@ -269,6 +269,24 @@ describe('oauth', () => {
       expect(body.code_verifier).to.equal(undefined)
       expect(body.scope).to.equal(undefined)
     })
+
+    it('throws an error carrying the status and oauth error when the refresh is rejected', async () => {
+      fetchStub.resolves({
+        status: 400,
+        ok: false,
+        text: () => Promise.resolve(JSON.stringify({ error: 'invalid_grant' }))
+      })
+
+      let thrown: (Error & { status?: number; oauthError?: string }) | undefined
+      try {
+        await refreshAccessToken({ subdomain: 'z3ntest', refreshToken: 'old-rt' })
+      } catch (error) {
+        thrown = error as Error & { status?: number; oauthError?: string }
+      }
+
+      expect(thrown?.status).to.equal(400)
+      expect(thrown?.oauthError).to.equal('invalid_grant')
+    })
   })
 
   describe('fetchClientCredentialsToken', () => {

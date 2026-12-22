@@ -32,6 +32,8 @@ interface CachedClientCredentialsToken {
 
 const CLIENT_CREDENTIALS_TOKENS_KEY = 'clientCredentialsTokens'
 
+const refreshesInFlight = new Map<string, Promise<string>>()
+
 export default class Auth {
   secureStore?: SecureStore
   config: Config
@@ -79,15 +81,32 @@ export default class Auth {
   }
 
   private async refreshAndStoreOAuthSecret (account: string, profile: Profile, refreshToken: string): Promise<string> {
-    try {
-      const refreshed = await refreshAccessToken({ subdomain: profile.subdomain, domain: profile.domain, refreshToken })
-      const newSecret = encodeOAuthSecret(refreshed.access_token, refreshed.refresh_token, refreshed.expires_in)
-      await this.secureStore?.setSecret(account, newSecret)
-      return `Bearer ${refreshed.access_token}`
-    } catch (error) {
-      await this.secureStore?.deleteSecret(account)
-      throw new CLIError(chalk.red('Your session has expired and could not be refreshed. Please run `zcli login` again.'))
-    }
+    const inFlight = refreshesInFlight.get(account)
+    if (inFlight) return inFlight
+
+    const refresh = (async () => {
+      try {
+        const refreshed = await refreshAccessToken({ subdomain: profile.subdomain, domain: profile.domain, refreshToken })
+        const newSecret = encodeOAuthSecret(refreshed.access_token, refreshed.refresh_token, refreshed.expires_in)
+        await this.secureStore?.setSecret(account, newSecret)
+        return `Bearer ${refreshed.access_token}`
+      } catch (error) {
+        if ((error as { oauthError?: string })?.oauthError === 'invalid_grant' && this.secureStore) {
+          const rawSecret = await this.secureStore.getSecret(account)
+          const stored = rawSecret ? decodeOAuthSecret(rawSecret) : undefined
+          if (stored && stored.refreshToken === refreshToken) {
+            await this.secureStore.deleteSecret(account)
+          } else if (stored && Date.now() < stored.expiresAt) {
+            return `Bearer ${stored.accessToken}`
+          }
+        }
+        throw new CLIError(chalk.red('Your session has expired and could not be refreshed. Please run `zcli login` again.'))
+      }
+    })()
+
+    const shared = refresh.finally(() => refreshesInFlight.delete(account))
+    refreshesInFlight.set(account, shared)
+    return shared
   }
 
   async forceRefreshAuthorizationToken (): Promise<string | undefined> {
