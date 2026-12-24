@@ -226,7 +226,11 @@ export const refreshAccessToken = async (params: {
   )
 
   if (response.status !== 200) {
-    throw new CLIError(chalk.red('Failed to refresh access token.'))
+    const oauthError = (response.data as { error?: string })?.error
+    const error = new CLIError(chalk.red('Failed to refresh access token.')) as CLIError & { status: number; oauthError?: string }
+    error.status = response.status
+    error.oauthError = oauthError
+    throw error
   }
 
   return response.data as OAuthTokenResponse

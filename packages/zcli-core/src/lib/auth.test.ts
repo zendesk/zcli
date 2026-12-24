@@ -256,24 +256,130 @@ describe('Auth', () => {
         }
       })
 
+    const sessionExpiredMessage = chalk.red('Your session has expired and could not be refreshed. Please run `zcli login` again.')
+    const invalidGrantError = () => Object.assign(new Error('refresh failed'), { status: 400, oauthError: 'invalid_grant' })
+
+    const getTokenError = async () => {
+      try {
+        await auth.getAuthorizationToken()
+      } catch (error) {
+        return error as Error
+      }
+    }
+
     test
       .stub(auth, 'getLoggedInProfile', () => ({ subdomain: 'z3ntest' }))
       .stub(auth.secureStore, 'getSecret', () => oauth.encodeOAuthSecret('old-at', 'old-rt', -3600))
-      .it('should clear the stored secret and throw when refresh fails', async () => {
-        const refreshStub = sinon.stub(oauth, 'refreshAccessToken').rejects(new Error('refresh failed'))
+      .it('should clear the stored secret and throw when the refresh token is invalid_grant and still the stored one', async () => {
+        const refreshStub = sinon.stub(oauth, 'refreshAccessToken').rejects(invalidGrantError())
         const deleteSecretStub = sinon.stub(auth.secureStore as SecureStore, 'deleteSecret').resolves(true)
         try {
-          let thrown: Error | undefined
-          try {
-            await auth.getAuthorizationToken()
-          } catch (error) {
-            thrown = error as Error
-          }
-          expect(thrown?.message).to.equal(chalk.red('Your session has expired and could not be refreshed. Please run `zcli login` again.'))
+          const thrown = await getTokenError()
+          expect(thrown?.message).to.equal(sessionExpiredMessage)
           expect(deleteSecretStub.calledWith('z3ntest')).to.equal(true)
         } finally {
           refreshStub.restore()
           deleteSecretStub.restore()
+        }
+      })
+
+    test
+      .stub(auth, 'getLoggedInProfile', () => ({ subdomain: 'z3ntest' }))
+      .it('should use the fresh token another process stored when invalid_grant is returned, without deleting it', async () => {
+        const getSecretStub = sinon.stub(auth.secureStore as SecureStore, 'getSecret')
+        getSecretStub.onFirstCall().resolves(oauth.encodeOAuthSecret('old-at', 'old-rt', -3600))
+        getSecretStub.onSecondCall().resolves(oauth.encodeOAuthSecret('winner-at', 'winner-rt', 3600))
+        const refreshStub = sinon.stub(oauth, 'refreshAccessToken').rejects(invalidGrantError())
+        const deleteSecretStub = sinon.stub(auth.secureStore as SecureStore, 'deleteSecret').resolves(true)
+        try {
+          expect(await auth.getAuthorizationToken()).to.equal('Bearer winner-at')
+          expect(deleteSecretStub.called).to.equal(false)
+        } finally {
+          getSecretStub.restore()
+          refreshStub.restore()
+          deleteSecretStub.restore()
+        }
+      })
+
+    test
+      .stub(auth, 'getLoggedInProfile', () => ({ subdomain: 'z3ntest' }))
+      .stub(auth.secureStore, 'getSecret', () => oauth.encodeOAuthSecret('old-at', 'old-rt', -3600))
+      .it('should keep the stored secret and ask to retry when the refresh fails for a reason other than invalid_grant', async () => {
+        const rateLimited = Object.assign(new Error('rate limited'), { status: 429 })
+        const refreshStub = sinon.stub(oauth, 'refreshAccessToken').rejects(rateLimited)
+        const deleteSecretStub = sinon.stub(auth.secureStore as SecureStore, 'deleteSecret').resolves(true)
+        try {
+          const thrown = await getTokenError()
+          expect(thrown?.message).to.equal(chalk.red('Could not refresh your session (HTTP 429). Please try again.'))
+          expect(deleteSecretStub.called).to.equal(false)
+        } finally {
+          refreshStub.restore()
+          deleteSecretStub.restore()
+        }
+      })
+
+    test
+      .stub(auth, 'getLoggedInProfile', () => ({ subdomain: 'z3ntest' }))
+      .stub(auth.secureStore, 'getSecret', () => oauth.encodeOAuthSecret('old-at', 'old-rt', -3600))
+      .it('should keep the stored secret and ask to retry when the refresh fails with a network error', async () => {
+        const refreshStub = sinon.stub(oauth, 'refreshAccessToken').rejects(new TypeError('fetch failed'))
+        const deleteSecretStub = sinon.stub(auth.secureStore as SecureStore, 'deleteSecret').resolves(true)
+        try {
+          const thrown = await getTokenError()
+          expect(thrown?.message).to.equal(chalk.red('Could not refresh your session. Please try again.'))
+          expect(deleteSecretStub.called).to.equal(false)
+        } finally {
+          refreshStub.restore()
+          deleteSecretStub.restore()
+        }
+      })
+
+    test
+      .stub(auth, 'getLoggedInProfile', () => ({ subdomain: 'z3ntest' }))
+      .stub(auth.secureStore, 'getSecret', () => oauth.encodeOAuthSecret('old-at', 'old-rt', -3600))
+      .it('should propagate the keychain error when storing the refreshed token fails', async () => {
+        const refreshStub = sinon.stub(oauth, 'refreshAccessToken').resolves({ access_token: 'new-at', refresh_token: 'new-rt', expires_in: 3600 } as Awaited<ReturnType<typeof oauth.refreshAccessToken>>)
+        const setSecretStub = sinon.stub(auth.secureStore as SecureStore, 'setSecret').rejects(new Error('keychain locked'))
+        try {
+          const thrown = await getTokenError()
+          expect(thrown?.message).to.equal('keychain locked')
+        } finally {
+          refreshStub.restore()
+          setSecretStub.restore()
+        }
+      })
+
+    test
+      .it('should redeem the refresh token only once when concurrent requests use separate Auth instances', async () => {
+        const makeAuth = () => {
+          const store = new SecureStore()
+          sinon.stub(store, 'getSecret').resolves(oauth.encodeOAuthSecret('old-at', 'old-rt', -3600))
+          const setSecret = sinon.stub(store, 'setSecret').resolves()
+          const instance = new Auth({ secureStore: store })
+          sinon.stub(instance, 'getLoggedInProfile').resolves({ subdomain: 'z3ntest' })
+          return { instance, setSecret }
+        }
+        const first = makeAuth()
+        const second = makeAuth()
+        const refreshStub = sinon.stub(oauth, 'refreshAccessToken').callsFake(() => new Promise(resolve => {
+          setTimeout(() => resolve({
+            access_token: 'new-at',
+            refresh_token: 'new-rt',
+            expires_in: 3600,
+            token_type: 'bearer',
+            scope: 'read write'
+          }), 20)
+        }))
+        try {
+          const tokens = await Promise.all([
+            first.instance.getAuthorizationToken(),
+            second.instance.getAuthorizationToken()
+          ])
+          expect(tokens).to.deep.equal(['Bearer new-at', 'Bearer new-at'])
+          expect(refreshStub.callCount).to.equal(1)
+          expect(first.setSecret.callCount + second.setSecret.callCount).to.equal(1)
+        } finally {
+          refreshStub.restore()
         }
       })
 
