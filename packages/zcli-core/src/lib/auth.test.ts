@@ -304,13 +304,29 @@ describe('Auth', () => {
     test
       .stub(auth, 'getLoggedInProfile', () => ({ subdomain: 'z3ntest' }))
       .stub(auth.secureStore, 'getSecret', () => oauth.encodeOAuthSecret('old-at', 'old-rt', -3600))
-      .it('should keep the stored secret when the refresh fails for a reason other than invalid_grant', async () => {
+      .it('should keep the stored secret and ask to retry when the refresh fails for a reason other than invalid_grant', async () => {
         const rateLimited = Object.assign(new Error('rate limited'), { status: 429 })
         const refreshStub = sinon.stub(oauth, 'refreshAccessToken').rejects(rateLimited)
         const deleteSecretStub = sinon.stub(auth.secureStore as SecureStore, 'deleteSecret').resolves(true)
         try {
           const thrown = await getTokenError()
-          expect(thrown?.message).to.equal(sessionExpiredMessage)
+          expect(thrown?.message).to.equal(chalk.red('Could not refresh your session (HTTP 429). Please try again.'))
+          expect(deleteSecretStub.called).to.equal(false)
+        } finally {
+          refreshStub.restore()
+          deleteSecretStub.restore()
+        }
+      })
+
+    test
+      .stub(auth, 'getLoggedInProfile', () => ({ subdomain: 'z3ntest' }))
+      .stub(auth.secureStore, 'getSecret', () => oauth.encodeOAuthSecret('old-at', 'old-rt', -3600))
+      .it('should keep the stored secret and ask to retry when the refresh fails with a network error', async () => {
+        const refreshStub = sinon.stub(oauth, 'refreshAccessToken').rejects(new TypeError('fetch failed'))
+        const deleteSecretStub = sinon.stub(auth.secureStore as SecureStore, 'deleteSecret').resolves(true)
+        try {
+          const thrown = await getTokenError()
+          expect(thrown?.message).to.equal(chalk.red('Could not refresh your session. Please try again.'))
           expect(deleteSecretStub.called).to.equal(false)
         } finally {
           refreshStub.restore()

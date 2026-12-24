@@ -91,7 +91,13 @@ export default class Auth {
         await this.secureStore?.setSecret(account, newSecret)
         return `Bearer ${refreshed.access_token}`
       } catch (error) {
-        if ((error as { oauthError?: string })?.oauthError === 'invalid_grant' && this.secureStore) {
+        const { status, oauthError } = (error ?? {}) as { status?: number; oauthError?: string }
+        if (oauthError !== 'invalid_grant') {
+          const detail = [status && `HTTP ${status}`, oauthError].filter(Boolean).join(' ')
+          throw new CLIError(chalk.red(`Could not refresh your session${detail ? ` (${detail})` : ''}. Please try again.`))
+        }
+
+        if (this.secureStore) {
           const rawSecret = await this.secureStore.getSecret(account)
           const stored = rawSecret ? decodeOAuthSecret(rawSecret) : undefined
           if (stored && stored.refreshToken === refreshToken) {
