@@ -85,11 +85,9 @@ export default class Auth {
     if (inFlight) return inFlight
 
     const refresh = (async () => {
+      let refreshed: Awaited<ReturnType<typeof refreshAccessToken>>
       try {
-        const refreshed = await refreshAccessToken({ subdomain: profile.subdomain, domain: profile.domain, refreshToken })
-        const newSecret = encodeOAuthSecret(refreshed.access_token, refreshed.refresh_token, refreshed.expires_in)
-        await this.secureStore?.setSecret(account, newSecret)
-        return `Bearer ${refreshed.access_token}`
+        refreshed = await refreshAccessToken({ subdomain: profile.subdomain, domain: profile.domain, refreshToken })
       } catch (error) {
         const { status, oauthError } = (error ?? {}) as { status?: number; oauthError?: string }
         if (oauthError !== 'invalid_grant') {
@@ -108,6 +106,10 @@ export default class Auth {
         }
         throw new CLIError(chalk.red('Your session has expired and could not be refreshed. Please run `zcli login` again.'))
       }
+
+      const newSecret = encodeOAuthSecret(refreshed.access_token, refreshed.refresh_token, refreshed.expires_in)
+      await this.secureStore?.setSecret(account, newSecret)
+      return `Bearer ${refreshed.access_token}`
     })()
 
     const shared = refresh.finally(() => refreshesInFlight.delete(account))

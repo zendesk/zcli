@@ -335,6 +335,21 @@ describe('Auth', () => {
       })
 
     test
+      .stub(auth, 'getLoggedInProfile', () => ({ subdomain: 'z3ntest' }))
+      .stub(auth.secureStore, 'getSecret', () => oauth.encodeOAuthSecret('old-at', 'old-rt', -3600))
+      .it('should propagate the keychain error when storing the refreshed token fails', async () => {
+        const refreshStub = sinon.stub(oauth, 'refreshAccessToken').resolves({ access_token: 'new-at', refresh_token: 'new-rt', expires_in: 3600 } as Awaited<ReturnType<typeof oauth.refreshAccessToken>>)
+        const setSecretStub = sinon.stub(auth.secureStore as SecureStore, 'setSecret').rejects(new Error('keychain locked'))
+        try {
+          const thrown = await getTokenError()
+          expect(thrown?.message).to.equal('keychain locked')
+        } finally {
+          refreshStub.restore()
+          setSecretStub.restore()
+        }
+      })
+
+    test
       .it('should redeem the refresh token only once when concurrent requests use separate Auth instances', async () => {
         const makeAuth = () => {
           const store = new SecureStore()
